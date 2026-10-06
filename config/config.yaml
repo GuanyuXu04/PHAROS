@@ -1,0 +1,68 @@
+seed: 56
+data:
+  cache_dir: data/indentation/cache/train_stride3
+  test_cache_dir: data/indentation/cache/test_stride3
+  stride: 3
+  split_mode: per_session  # per_session | contiguous
+  train_split: 0.8
+  max_frame_id: null
+  sessions: null
+
+model:
+  optical_dim: 180   # 30 LEDs x 6 photodiodes
+  latent_dim: 256    # L
+  num_points: 4096   # M_pr
+  tnet1: false
+  tnet2: false
+
+# Stage 1: point-cloud autoencoder (scripts/train_AE.py)
+train_ae:
+  batch_size: 16
+  num_workers: 4
+  max_steps: 120000
+  eval_every_steps: 2000
+  log_every_steps: 50
+  early_stop_patience: 15
+  eval_max_batches: 250
+  bn_recompute_batches: 100
+
+  lr_schedule: cosine          # cosine | plateau
+  base_lr: 1.0e-3
+  min_lr: 1.0e-5
+  warmup_steps: 500
+  scheduler:
+    factor: 0.2
+    patience: 3
+
+  bn_init_decay: 0.5
+  bn_decay_rate: 0.5
+  bn_decay_step: 200000
+  bn_momentum_min: 0.01
+
+  loss:
+    repulsion_weight: 0.0
+    repulsion_k: 10
+    repulsion_h: 0.5
+    repulsion_subset: 2048
+
+  gpus: 1
+  min_free_gpu_mem_gib: 20
+
+# Stage 2: photodiode readings -> latent code (scripts/train_optical.py)
+train_optical:
+  batch_size: 64
+  num_workers: 4
+  epochs: 100
+  early_stop_patience: 20
+  optimizer: adam              # adam | sgd
+  lr: 1.0e-3
+  input: norm                  # norm (min-max normalised readings) | raw
+  ae_run_name: null
+  loss:
+    mode: mse                  # mse | mse_cd | cd
+    lambda_cd: 1.0e-3
+    cd_chunk: 512
+
+output:
+  base_dir: checkpoints
+  run_name: indentation
