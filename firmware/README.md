@@ -7,7 +7,7 @@ Firmware for a **NUCLEO-L432KC** board that
 
 and streams one CSV line per scan to the host PC over the ST-LINK virtual COM port at 2 Mbaud.
 
-This is the firmware version of 2026-10-23 (source: `Optical_Tomography` repository, commit `b61adb3`). It contains the fix for the first-read error described in [`CHANGELOG.md`](CHANGELOG.md). The published dataset was recorded with the version before that fix; see the changelog for what differs.
+This is the firmware version of 2026-10-23 (source: `Optical_Tomography` repository, commit `b61adb3`). The published dataset was recorded with the version before the ADC readout patch (`SKIP_AFTER_LED` in `main.h`).
 
 <img width="362" height="361" alt="image" src="https://github.com/user-attachments/assets/faa30987-2440-4382-b758-cccd1818bfc7" />
 

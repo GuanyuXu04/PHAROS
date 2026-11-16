@@ -263,7 +263,8 @@ void HAL_GPIO_EXTI_Callback(uint16_t pin) {
 	if (!collecting)
 		return;
 
-	/* Drop the conversion(s) that overlapped the LED update */
+	/* Patch for our ADC board: a conversion that overlaps SPI traffic reads low,
+	 * so drop the conversion(s) that overlapped the LED update */
 	if (skip_count) {
 		skip_count--;
 		return;
