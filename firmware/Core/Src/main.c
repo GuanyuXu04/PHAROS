@@ -1,7 +1,7 @@
 /* USER CODE BEGIN Header */
 /**
  ******************************************************************************
- * @file           : main.c
+ * @file           : Optical_Tomography/main.c
  * @brief          : Main program body
  ******************************************************************************
  * @attention
@@ -34,6 +34,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+//#define ALL_LED_PINS		(GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11)
 
 /* USER CODE END PD */
 
@@ -51,20 +52,24 @@ DMA_HandleTypeDef hdma_usart2_tx;
 
 /* USER CODE BEGIN PV */
 AD7175_8 *adc;
-uint32_t PD_readings[NUM_PDs];
-uint32_t data[NUM_PDs][NUM_LEDs];
+volatile uint32_t PD_readings[NUM_PDs];
+uint32_t data[NUM_PDs][NUM_LEDs + 1];
 
-static uint8_t led_frame[LED_FRAME_SIZE];
-static volatile uint8_t led_idx = 0;
+uint8_t led_frame[LED_FRAME_SIZE];
 
-static char tx_frame[TX_FRAME_SIZE];
-static uint16_t tx_len = 0;
-static volatile bool tx_busy = false;
+char tx_frame[TX_FRAME_SIZE];
+uint16_t tx_len = 0;
+volatile bool tx_busy = false;
 
-static uint8_t adc_rx[4];
-static volatile uint8_t got_mask = 0;
-static volatile uint8_t sample_cnt = 0;
-uint8_t zeros[4] = { 0 }; /* drives DIN low */
+uint8_t adc_rx[4];
+volatile uint8_t got_mask = 0;
+volatile uint8_t collecting = 0; /* 1 while the current LED slot stores samples */
+volatile uint8_t skip_count = 0; /* conversions still to drop after the LED update */
+volatile uint8_t first_read_channel = 255;
+volatile uint8_t read_diag_invalid = 0;
+uint8_t first_read_by_led[NUM_LEDs + 1];
+
+//static const uint16_t LED_PINS[NUM_LEDs] = { GPIO_PIN_9, GPIO_PIN_10, GPIO_PIN_11 };
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -86,10 +91,11 @@ static void MX_SPI3_Init(void);
 /* REQUIRE: PB4 already in EXTI mode.                                         */
 /*----------------------------------------------------------------------------*/
 static inline void rdy_exti_enable() {
-	EXTI->PR1  = (1U << 4);   /* 1) clear any stale pending flag  */
-	EXTI->IMR1 |= (1U << 4);  /* 2) un-mask the line              */
+	EXTI->PR1 = (1U << 4); /* 1) clear any stale pending flag  */
+	EXTI->IMR1 |= (1U << 4); /* 2) un-mask the line              */
 	NVIC_ClearPendingIRQ(EXTI4_IRQn);
 	NVIC_EnableIRQ(EXTI4_IRQn);
+
 }
 
 /* ---------------------------------------------------------------------------*/
@@ -106,16 +112,56 @@ static inline void rdy_exti_disable() {
  * Falling edge triggered external interrupt
  * REQUIRE: PB4 in SPI3_MISO mode.
  */
-static inline void rdy_to_exti(){
-	GPIOB->MODER &= ~(0x3u << (4 * 2));   /* one AHB write   */
+static inline void rdy_to_exti() {
+	GPIOB->MODER &= ~(0x3u << (4 * 2)); /* one AHB write   */
 }
 
 /*
  * Change PB4 from EXTI to SPI3_MISO
  * REQUIRE: PB4 in EXTI mode
  */
-static inline void rdy_to_spi(){
+static inline void rdy_to_spi() {
 	GPIOB->MODER = (GPIOB->MODER & ~(0x3u << (4 * 2))) | (0x2u << (4 * 2));
+}
+
+/*
+ * Prepare SPI3 for register-level reads in the ISR:
+ * RXNE on every byte (FRXTH = 1), peripheral enabled.
+ * REQUIRE: MX_SPI3_Init done, HAL no longer uses SPI3 afterwards.
+ */
+static void spi3_raw_init(void) {
+	SPI3->CR2 |= SPI_CR2_FRXTH;
+	SPI3->CR1 |= SPI_CR1_SPE;
+	while (SPI3->SR & SPI_SR_RXNE) /* drop stale bytes */
+		(void) *(__IO uint8_t*) &SPI3->DR;
+}
+
+/*
+ * Clock 4 zero bytes out on SPI3 and read 4 bytes back (DIN stays low).
+ * Byte-by-byte lockstep, so the RX FIFO never holds more than one byte.
+ * Returns false on timeout; the RX FIFO is flushed in that case.
+ */
+static inline bool spi3_read4(uint8_t *rx) {
+	for (uint8_t i = 0; i < 4; i++) {
+		uint32_t n = 0;
+		while (!(SPI3->SR & SPI_SR_TXE))
+			if (++n > SPI3_SPIN_MAX)
+				goto timeout;
+		*(__IO uint8_t*) &SPI3->DR = 0;
+		n = 0;
+		while (!(SPI3->SR & SPI_SR_RXNE))
+			if (++n > SPI3_SPIN_MAX)
+				goto timeout;
+		rx[i] = *(__IO uint8_t*) &SPI3->DR;
+	}
+	return true;
+
+timeout:
+	for (uint32_t n = 0; (SPI3->SR & SPI_SR_BSY) && n < SPI3_SPIN_MAX; n++)
+		;
+	while (SPI3->SR & SPI_SR_RXNE)
+		(void) *(__IO uint8_t*) &SPI3->DR;
+	return false;
 }
 
 /* ========================================================================= */
@@ -143,14 +189,14 @@ static void build_tx_frame(uint32_t tick_ms) {
 	/* ---------- timestamp (5 decimal digits max) ----------------------- */
 	{
 		char tmp[11];
-		char *s = u32_to_dec(tick_ms % 100000u, &tmp[10]);
+		char *s = u32_to_dec(tick_ms % 10000u, &tmp[10]);
 		while (*s)
 			*p++ = *s++;
 		*p++ = ','; /* field separator                    */
 	}
 
 	/* ---------- sensor matrix ------------------------------------------ */
-	for (uint8_t led = 0; led < NUM_LEDs; ++led) {
+	for (uint8_t led = 0; led < NUM_LEDs + 1; ++led) {
 		for (uint8_t pd = 0; pd < NUM_PDs; ++pd) {
 
 			/* convert 24-bit code (0…0xFFFFFF) -------------------------- */
@@ -160,18 +206,22 @@ static void build_tx_frame(uint32_t tick_ms) {
 				*p++ = *s++;
 
 			/* add comma or line terminator ------------------------------ */
-			*p++ = (led == NUM_LEDs - 1 && pd == NUM_PDs - 1) ? '\r' : ',';
+			*p++ = ',';
 		}
+	}
+	/* Diagnostic tail: first ADC channel for dark slot, then LED1..30.
+	 * 255 means this round had an SPI/status/channel/duplicate error. */
+	for (uint8_t led = 0; led < NUM_LEDs + 1; ++led) {
+		char tmp[5];
+		char *s = u32_to_dec(first_read_by_led[led], &tmp[4]);
+		while (*s)
+			*p++ = *s++;
+		*p++ = (led == NUM_LEDs) ? '\r' : ',';
 	}
 	*p++ = '\n';
 
 	/* total length for UART/DMA transfer -------------------------------- */
 	tx_len = (uint16_t) (p - tx_frame);
-}
-
-static void init_frame(void) {
-	memset(led_frame, 0x00, 4);
-	memset(&led_frame[4 + NUM_LEDs * 4], 0xFF, (NUM_LEDs + 15) / 16);
 }
 
 static inline void set_pixel(uint8_t idx, uint8_t br, uint8_t g, uint8_t r,
@@ -183,6 +233,15 @@ static inline void set_pixel(uint8_t idx, uint8_t br, uint8_t g, uint8_t r,
 	p[3] = b;
 }
 
+static void init_frame(void) {
+	memset(led_frame, 0x00, 4);
+	memset(&led_frame[4 + NUM_LEDs * 4], 0xFF, (NUM_LEDs + 15) / 16);
+	for (uint8_t i = 0; i < NUM_LEDs; i++)
+	{
+		set_pixel(i, 0, 0, 0, 0);
+	}
+}
+
 /* =========================================================================
  *   EXTI-falling on PA8  (DOUT/RDY ↓)  →  start SPI3 DMA read
  * ========================================================================= */
@@ -190,32 +249,48 @@ void HAL_GPIO_EXTI_Callback(uint16_t pin) {
 	if (pin != RDY_PIN)
 		return;
 
-	/* PB4 switch to SPI3_MISO */
+	/* PB4 switch to SPI3_MISO.
+	 * Every conversion is read, including those during the LED update, so
+	 * that each stored conversion ran while the previous one was read out. */
 	rdy_to_spi();
-	HAL_SPI_TransmitReceive(&hspi3, zeros, adc_rx, 4, HAL_MAX_DELAY);
-	sample_cnt++;
+	bool spi_ok = spi3_read4(adc_rx);
 
-	/* Wait for NUM_PDs samples to arrive */
-	if (got_mask == (1u << NUM_PDs) - 1u) {
-		/* PB4 switch to EXTI, disable interrupt, wait for LED transfer */
-		rdy_to_exti();
-		rdy_exti_disable();
-		__HAL_GPIO_EXTI_CLEAR_IT(RDY_PIN);
+	/* PB4 switch to EXTI, hear next falling edge */
+	EXTI->PR1 = (1U << 4); /* clear edges caused by the data bits */
+	rdy_to_exti();
+
+	/* Outside the collection window: read and discard */
+	if (!collecting)
+		return;
+
+	/* Drop the conversion(s) that overlapped the LED update */
+	if (skip_count) {
+		skip_count--;
 		return;
 	}
 
 	uint8_t ch;
 	uint32_t code;
+	if (!spi_ok) {
+		read_diag_invalid = 1;
+		return;
+	}
 	ad7175_8_unpack(adc_rx, &ch, &code);
+	if (adc_rx[3] & 0x70u) /* ADC_ERROR, CRC_ERROR, REG_ERROR */
+		read_diag_invalid = 1;
 	if (ch < NUM_PDs) {
+		if (got_mask == 0)
+			first_read_channel = ch;
+		if (got_mask & (1u << ch))
+			read_diag_invalid = 1; /* stored first sample may be overwritten */
 		PD_readings[ch] = code;
 		got_mask |= (1u << ch);
+		/* All NUM_PDs samples stored: later reads are discarded */
+		if (got_mask == (1u << NUM_PDs) - 1u)
+			collecting = 0;
+	} else {
+		read_diag_invalid = 1;
 	}
-
-	/* PB4 switch to EXTI,
-	 * Enable interrupt, hear next falling edge */
-	EXTI->PR1  = (1U << 4);   /* 1) clear any stale pending flag  */
-	rdy_to_exti();
 }
 
 /* =========================================================================
@@ -236,7 +311,6 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -267,10 +341,12 @@ int main(void)
 	if (AD7175_8_Init(&adc, &hspi3, GPIOA, GPIO_PIN_12) != 0)
 		Error_Handler();
 	ad7175_8_start_continuous(adc);
+	//ad717x_set_adc_mode(adc, STANDBY); // Set ADC to standby mode, see datasheet page 52.
 	init_frame();
 
+	spi3_raw_init(); /* ISR reads SPI3 by registers from here on */
 	rdy_to_exti();
-
+	rdy_exti_enable(); /* stays enabled: the ISR reads every conversion */
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -280,31 +356,46 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 		uint32_t now = HAL_GetTick();
-		for (uint8_t led = 0; led < NUM_LEDs; led++) {
+		for (uint8_t led = 0; led < NUM_LEDs + 1; led++) {
 
 			// Update LED
-			uint8_t prev = (led + NUM_LEDs - 1) % NUM_LEDs;
-			set_pixel(prev, 0, 0, 0, 0);
-			set_pixel(led, MAX_BRIGHTNESS, 255, 255, 255);
-			HAL_SPI_Transmit(&hspi1, led_frame, LED_FRAME_SIZE, HAL_MAX_DELAY);
+			if (led > 0){
+				uint8_t prev = (led + NUM_LEDs - 2) % NUM_LEDs;
+				set_pixel(prev, 0, 0, 0, 0);
+				set_pixel(led - 1, MAX_BRIGHTNESS, 255, 255, 255);
+				HAL_SPI_Transmit(&hspi1, led_frame, LED_FRAME_SIZE, HAL_MAX_DELAY);
+			}
+			else{
+				set_pixel(NUM_LEDs - 1, 0, 0, 0, 0);
+				HAL_SPI_Transmit(&hspi1, led_frame, LED_FRAME_SIZE, HAL_MAX_DELAY);
+			}
 
-			// Clear flag & enable EXTI
+
+			/* Open the collection window: drop SKIP_AFTER_LED conversions
+			 * (the first one began before the LED transfer ended), then
+			 * store the next NUM_PDs. IRQs off so the ISR sees one state. */
+			__disable_irq();
 			got_mask = 0;
-			sample_cnt = 0;
-			rdy_exti_enable(); // Start reading from ADC
+			first_read_channel = 255;
+			read_diag_invalid = 0;
+			skip_count = SKIP_AFTER_LED;
+			collecting = 1;
+			__enable_irq();
 			while (got_mask != (1u << NUM_PDs) - 1u)
 				__WFI(); /* sleep until done */
-			rdy_exti_disable(); // Disable interrupt while building csv
+			/* Tags the first stored channel of this slot */
+			first_read_by_led[led] = read_diag_invalid ? 255 : first_read_channel;
+
 			for (uint8_t pd = 0; pd < NUM_PDs; pd++) {
 				data[pd][led] = PD_readings[pd];
-				//printf("data[%d][%d] = %ld\r\n", pd, led, PD_readings[pd]);
 			}
 		}
 
-		build_tx_frame(now);
 		while (tx_busy); /* wait previous frame */
+		build_tx_frame(now); /* do not overwrite an active DMA buffer */
 		tx_busy = true;
-		HAL_UART_Transmit_DMA(&huart2, (uint8_t*) tx_frame, tx_len);
+		if (HAL_UART_Transmit_DMA(&huart2, (uint8_t*) tx_frame, tx_len) != HAL_OK)
+			Error_Handler();
 	}
   /* USER CODE END 3 */
 }
@@ -334,7 +425,7 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
   RCC_OscInitStruct.PLL.PLLM = 1;
-  RCC_OscInitStruct.PLL.PLLN = 15;
+  RCC_OscInitStruct.PLL.PLLN = 20;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV7;
   RCC_OscInitStruct.PLL.PLLQ = RCC_PLLQ_DIV2;
   RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV4;
@@ -352,7 +443,7 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_3) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4) != HAL_OK)
   {
     Error_Handler();
   }
@@ -381,7 +472,7 @@ static void MX_SPI1_Init(void)
   hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_2;
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_4;
   hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
@@ -507,37 +598,32 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_9|GPIO_PIN_10|GPIO_PIN_11, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_12, GPIO_PIN_SET);
 
-  /*Configure GPIO pin : PA8 */
-  GPIO_InitStruct.Pin = GPIO_PIN_8;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : PA12 */
-  GPIO_InitStruct.Pin = GPIO_PIN_12;
+  /*Configure GPIO pins : PA9 PA10 PA11 PA12 */
+  GPIO_InitStruct.Pin = GPIO_PIN_9|GPIO_PIN_10|GPIO_PIN_11|GPIO_PIN_12;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /* EXTI interrupt init*/
-
   /* USER CODE BEGIN MX_GPIO_Init_2 */
-  /* Set PB4 as an external interrupt triggered on falling edge */
-  RCC->AHB2ENR |= RCC_AHB2ENR_GPIOBEN;						/* Set AHB clock to enable bank B */
-  RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;						/* Enable SYSCFG clock */
+	/* Set PB4 as an external interrupt triggered on falling edge */
+	RCC->AHB2ENR |= RCC_AHB2ENR_GPIOBEN; /* Set AHB clock to enable bank B */
+	RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN; /* Enable SYSCFG clock */
 
-  SYSCFG->EXTICR[1] &= ~SYSCFG_EXTICR2_EXTI4_Msk;
-  SYSCFG->EXTICR[1] |= (0x1u << SYSCFG_EXTICR2_EXTI4_Pos);	/* Map PB4 to external interrupt 4 */
+	SYSCFG->EXTICR[1] &= ~SYSCFG_EXTICR2_EXTI4_Msk;
+	SYSCFG->EXTICR[1] |= (0x1u << SYSCFG_EXTICR2_EXTI4_Pos); /* Map PB4 to external interrupt 4 */
 
-  EXTI->RTSR1 &= ~EXTI_RTSR1_RT4;
-  EXTI->FTSR1 |= EXTI_FTSR1_FT4;
-  EXTI->PR1 = EXTI_PR1_PIF4;
-  EXTI->IMR1 |= EXTI_IMR1_IM4;
+	EXTI->RTSR1 &= ~EXTI_RTSR1_RT4;
+	EXTI->FTSR1 |= EXTI_FTSR1_FT4;
+	EXTI->PR1 = EXTI_PR1_PIF4;
+	EXTI->IMR1 |= EXTI_IMR1_IM4;
 
-  HAL_NVIC_SetPriority(EXTI4_IRQn, 0, 0);
+	HAL_NVIC_SetPriority(EXTI4_IRQn, 0, 0);
   /* USER CODE END MX_GPIO_Init_2 */
 }
 

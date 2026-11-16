@@ -15,7 +15,7 @@ from pharos.model import ShapeNet
 # ---------------- Config ----------------
 MODEL_PATH = "best_combined.pth"
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-EXPECTED_COLUMNS = 218
+EXPECTED_COLUMNS = 218  # time + 31 slots x 7 ADC channels; longer rows carry first-read tags, which are ignored
 COLUMNS = np.concatenate([np.arange(9 + 7 * i, 15 + 7 * i) for i in range(30)])
 WIDTH, HEIGHT = 960, 720
 DEFAULT_FPS = 30.0
@@ -125,7 +125,7 @@ def main():
     valid_frames = []  # list of (timestamp, optical)
     for i, f in enumerate(npy_files):
         arr = np.load(f).astype(np.float32)
-        if arr.shape[0] != EXPECTED_COLUMNS:
+        if arr.shape[0] not in (EXPECTED_COLUMNS, EXPECTED_COLUMNS + 31):
             print(f"  skip {f.name}: expected {EXPECTED_COLUMNS} values, got {arr.shape[0]}")
             continue
 

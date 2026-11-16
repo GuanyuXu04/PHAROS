@@ -70,16 +70,23 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN Private defines */
 #define AD7175_8_INIT
-#define NUM_PDs				5
-#define NUM_LEDs			50
-#define MAX_BRIGHTNESS		31
-#define TX_FRAME_SIZE		(NUM_PDs * NUM_LEDs * 8 + 8)
+#define NUM_PDs				7
+#define NUM_LEDs			30
+#define MAX_BRIGHTNESS		20
+
+#define MAX_DIGIT_24B		8		/* 0xFFFFFF = 16777215, 8 bytes on UART */
+#define TIMESTAMP_DIGITS	4		/* Wrap around at 9999 */
+/* Append one first-read channel (0..6, or 255 if invalid) per LED slot. */
+#define TX_FRAME_SIZE		(TIMESTAMP_DIGITS + 1 + NUM_PDs * (NUM_LEDs + 1) * (MAX_DIGIT_24B + 1) + (NUM_LEDs + 1) * 4 + 2 + 1)
 #define LED_FRAME_SIZE		(4 + NUM_LEDs * 4 + (NUM_LEDs + 15) / 16)
 
 #define AD7175_CS_PORT   	GPIOA
 #define AD7175_CS_PIN    	GPIO_PIN_12			/* PA12 for CS */
 #define RDY_GPIO          	GPIOB
 #define RDY_PIN           	GPIO_PIN_4          /* PB4 for both EXTI and SPI3_MISO */
+
+#define SKIP_AFTER_LED		2		/* conversions dropped after each LED update */
+#define SPI3_SPIN_MAX		1000	/* poll limit per SPI3 flag wait (~1 byte = 16 cycles) */
 
 /* USER CODE END Private defines */
 

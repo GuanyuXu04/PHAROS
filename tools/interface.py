@@ -18,7 +18,9 @@ from pharos.model import ShapeNet
 PORT = "COM6"
 BAUD = 2000000
 TIMEOUT = 0.1
-EXPECTED_COLUMNS = 218
+EXPECTED_COLUMNS = 218  # time + 31 slots x 7 ADC channels
+# Firmware from Oct 2026 on appends 31 first-read diagnostic tags (249 fields); they are ignored.
+ACCEPTED_COLUMNS = (EXPECTED_COLUMNS, EXPECTED_COLUMNS + 31)
 MODEL_PATH = "best_combined.pth"
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 VERBOSE = False
@@ -68,7 +70,7 @@ def serial_reader(ser):
         except serial.SerialException:
             break
 
-def infer_worker(model, device, COLUMNS, EXPECTED_COLUMNS=218):
+def infer_worker(model, device, COLUMNS, accepted_columns=ACCEPTED_COLUMNS):
     # Only allocate a pinned host tensor when running on CUDA
     use_cuda = (device.type == "cuda")
     host_in = torch.empty(180, dtype=torch.float32, pin_memory=True) if use_cuda else None
@@ -92,7 +94,7 @@ def infer_worker(model, device, COLUMNS, EXPECTED_COLUMNS=218):
             try:
                 s = last.decode('utf-8', errors='replace')
                 parts = s.split(',')
-                if len(parts) != EXPECTED_COLUMNS:
+                if len(parts) not in accepted_columns:
                     continue
                 vals = np.fromstring(s, sep=',', dtype=np.float32)
             except Exception:

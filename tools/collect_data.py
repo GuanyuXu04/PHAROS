@@ -20,6 +20,7 @@ NUM_PD = 6
 BAUD_RATE = 2000000
 SERIAL_PORT = "COM6" # Serial port
 EXPECTED_VALS = 1 + (NUM_LED + 1) * (NUM_PD + 1) # 1 timestamp + (30+1) * (6+1) values
+TAG_VALS = NUM_LED + 1  # first-read diagnostic tags appended by firmware from Oct 2026 on (not saved)
 
 # RealSense D435 Configurations
 DEPTH_W, DEPTH_H, DEPTH_FPS = 848, 480, 30 # Depth stream format
@@ -424,7 +425,8 @@ def main():
                             try:
                                 txt = line.decode("utf-8", errors="ignore").strip("\r")
                                 arr_i = np.fromstring(txt, dtype=np.int32, sep=",")
-                                if arr_i.size == EXPECTED_VALS:
+                                if arr_i.size in (EXPECTED_VALS, EXPECTED_VALS + TAG_VALS):
+                                    arr_i = arr_i[:EXPECTED_VALS]
                                     pending_optical = (arr_i, time.time_ns())
                                     print(arr_i)
                             except Exception:

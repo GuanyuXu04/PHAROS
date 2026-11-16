@@ -40,7 +40,7 @@ static void build_init_struct(ad717x_init_param *ip, SPI_HandleTypeDef *hspi,
 	ad7175_8_regs[AD717X_IFMODE_REG].value |= AD717X_IFMODE_REG_DATA_STAT;
 	ad7175_8_regs[AD717X_IFMODE_REG].value &= ~AD717X_IFMODE_REG_CRC_EN;
 
-	/* Disable SING_CYC (bit 13) */
+	/* Enable SING_CYC (bit 13), output data only when it is settled */
 	ad7175_8_regs[AD717X_ADCMODE_REG].value &= ~AD717X_ADCMODE_SING_CYC;
 
 	/* Disable enhanced 50Hz/60Hz rejection for Setup 0 */

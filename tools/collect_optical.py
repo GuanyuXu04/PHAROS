@@ -15,6 +15,7 @@ NUM_PD = 6
 BAUD_RATE = 2000000
 SERIAL_PORT = "COM6"
 EXPECTED_VALS = 1 + (NUM_LED + 1) * (NUM_PD + 1)
+TAG_VALS = NUM_LED + 1  # first-read diagnostic tags appended by firmware from Oct 2026 on (not saved)
 
 _ID_REGEX = re.compile(r"frame_(\d+)_.*\.npy$", re.IGNORECASE)
 
@@ -72,7 +73,8 @@ def main():
                 try:
                     txt = line.decode("utf-8", errors="ignore").strip("\r")
                     arr = np.fromstring(txt, dtype=np.int32, sep=",")
-                    if arr.size == EXPECTED_VALS:
+                    if arr.size in (EXPECTED_VALS, EXPECTED_VALS + TAG_VALS):
+                        arr = arr[:EXPECTED_VALS]
                         global_id = start_id + count
                         np.save(SESSION_DIR / f"frame_{global_id:06d}_optical.npy", arr)
                         count += 1

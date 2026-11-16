@@ -134,4 +134,4 @@ Then point `data.cache_dir` in `config/config.yaml` at the new cache.
 
 ## Firmware
 
-The sensor firmware lives in [`firmware/`](firmware/). It targets a NUCLEO-L432KC board that reads the ADPD2211 photodiodes through an AD7175-8 ADC and time-multiplexes the SK9822 LEDs. See [`firmware/README.md`](firmware/README.md) for the hardware overview, peripheral configuration and build notes.
+The sensor firmware lives in [`firmware/`](firmware/). It targets a NUCLEO-L432KC board that reads the ADPD2211 photodiodes through an AD7175-8 ADC and time-multiplexes the SK9822 LEDs. See [`firmware/README.md`](firmware/README.md) for the hardware overview, wiring, peripheral configuration, serial format and build notes.
