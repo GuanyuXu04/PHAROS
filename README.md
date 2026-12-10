@@ -1,6 +1,9 @@
 # Pharos
 
-Code for the paper *Highly Deformable Proprioceptive Membrane for Real-Time 3D Shape Reconstruction*
+[![Project Page](https://img.shields.io/badge/Project-Page-1a73e8?style=for-the-badge)](https://proprioceptive-membrane.github.io/)
+[![Paper](https://img.shields.io/badge/Paper-Advanced%20Robotics%20Research-0b5394?style=for-the-badge)](https://doi.org/10.1002/adrr.70210)
+
+Code for the paper *Highly Deformable Proprioceptive Membrane for Real-Time Three-Dimensional Shape Reconstruction*, published in *Advanced Robotics Research* (2026). Videos, figures and the paper are on the **[project page](https://proprioceptive-membrane.github.io/)**.
 
 Pharos reconstructs the 3D shape of a soft optical waveguide membrane from photodiode readings alone. Each frame contains the readings of 6 photodiodes (PDs) while each of 30 LEDs is switched on in turn.
 
@@ -135,3 +138,18 @@ Then point `data.cache_dir` in `config/config.yaml` at the new cache.
 ## Firmware
 
 The sensor firmware lives in [`firmware/`](firmware/). It targets a NUCLEO-L432KC board that reads the ADPD2211 photodiodes through an AD7175-8 ADC and time-multiplexes the SK9822 LEDs. See [`firmware/README.md`](firmware/README.md) for the hardware overview, wiring, peripheral configuration, serial format and build notes.
+
+## Citation
+
+If you use this code or the dataset, please cite:
+
+```bibtex
+@article{xu2026deformable,
+  title={Highly Deformable Proprioceptive Membrane for Real-Time Three-Dimensional Shape Reconstruction},
+  author={Xu, Guanyu and Wang, Jiaqi and Tong, Dezhong and Huang, Xiaonan},
+  journal={Advanced Robotics Research},
+  pages={e70210},
+  year={2026},
+  doi={10.1002/adrr.70210}
+}
+```
